@@ -384,6 +384,7 @@ class TimeSeriesData:
 
         # Error if only one of time or value is None
         else:
+            # pyrefly: ignore [unreachable]
             msg = "One of time or value is empty while the other is not"
             raise _log_error(msg)
 

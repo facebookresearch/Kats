@@ -73,6 +73,7 @@ class MedianEnsembleModel(ensemble.BaseEnsemble):
             axis=1,
             copy=False,
         )
+        # pyrefly: ignore [invalid-cast]
         fcst_all.columns = cast(List[str], pred_dict.keys())
         # pyre-fixme[8]: Attribute has type `Optional[DataFrame]`; used as
         #  `Union[float, Series]`.

@@ -150,6 +150,7 @@ class WeightedAvgEnsemble(ensemble.BaseEnsemble):
             axis=1,
             copy=False,
         )
+        # pyrefly: ignore [invalid-cast]
         fcst_all.columns = cast(List[str], pred_dict.keys())
         weights = self.weights
         assert weights is not None
