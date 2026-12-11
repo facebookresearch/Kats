@@ -13,6 +13,7 @@ from unittest import TestCase
 
 import numpy as np
 import numpy.typing as npt
+import pandas as pd
 from kats.consts import TimeSeriesData
 from kats.detectors.bocpd import (
     BOCPDChangePoint,
@@ -402,3 +403,26 @@ class BOCPDTest(TestCase):
             detector.detector()
         except Exception:
             self.assertTrue(False)
+
+    @parameterized.expand(
+        [
+            ("univariate_zero", {"value": 0.0}),
+            ("univariate_large", {"value": 1e9}),
+            ("multivariate", {"a": 1.0, "b": -5.0}),
+        ]
+    )
+    def test_constant_series_has_no_changepoint(
+        self, _: str, levels: typing.Dict[str, float]
+    ) -> None:
+        n = 50
+        df = pd.DataFrame(
+            {
+                "time": pd.date_range("2018-01-01", periods=n, freq="D"),
+                **{name: np.full(n, level) for name, level in levels.items()},
+            }
+        )
+        detector = BOCPDetector(data=TimeSeriesData(df))
+        cps = detector.detector(model=BOCPDModelType.NORMAL_KNOWN_MODEL)
+        self.assertEqual(len(cps), 0)
+        for change_prob in detector.get_change_prob().values():
+            self.assertTrue(np.all(np.isfinite(change_prob)))

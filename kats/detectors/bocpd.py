@@ -47,6 +47,7 @@ except ImportError:
 
 _MIN_POINTS = 10
 _LOG_SQRT2PI: float = 0.5 * np.log(2 * np.pi)
+_MIN_RELATIVE_VARIANCE: float = 1e-9
 
 SupportedModelParameterType = Union[
     "NormalKnownParameters", "TrendChangeParameters", "PoissonModelParameters"
@@ -1130,6 +1131,18 @@ class _BayesOnlineChangePoint(Detector):
         return cp_output
 
 
+def _nonzero_variance(
+    var: Union[float, pd.Series], level: Union[float, pd.Series]
+) -> npt.NDArray:
+    """Replaces a zero variance (a constant series) with a small positive one.
+
+    The replacement scales with the squared level of the series, so float
+    rounding around a large constant level is not mistaken for a changepoint.
+    """
+    floor = _MIN_RELATIVE_VARIANCE * np.maximum(np.square(level), 1.0)
+    return np.where(np.equal(var, 0), floor, var)
+
+
 def check_data(data: TimeSeriesData) -> None:
     """Small helper function to check if the data is in the appropriate format.
 
@@ -1302,12 +1315,13 @@ class _NormalKnownPrec(_PredictiveModel):
 
         # variance of the mean: \lambda_0 = \frac{N}{\sigma^2}
         if data.is_univariate():
-            #  `Union[float, Series]`.
-            self.lambda_0 = 1.0 / data_arr.var(axis=0)
+            self.lambda_0 = 1.0 / float(
+                _nonzero_variance(data_arr.var(axis=0), data_arr.mean(axis=0))
+            )
         else:
-            # pyre-fixme[16]: Item `float` of `float | Series` has no attribute
-            #  `values`.
-            self.lambda_0 = 1.0 / data_arr.var(axis=0).values
+            self.lambda_0 = 1.0 / _nonzero_variance(
+                data_arr.var(axis=0), data_arr.mean(axis=0)
+            )
 
         # to find the variance of the data we just look at small
         # enough windows such that the mean won't change between
@@ -1315,10 +1329,12 @@ class _NormalKnownPrec(_PredictiveModel):
         var_arr = data_arr.rolling(window_size).var()[window_size - 1 :]
 
         if data.is_univariate():
-            self.lambda_val = self.parameters.known_prec_multiplier / var_arr.mean()
+            self.lambda_val = self.parameters.known_prec_multiplier / float(
+                _nonzero_variance(var_arr.mean(), data_arr.mean(axis=0))
+            )
         else:
-            self.lambda_val = (
-                self.parameters.known_prec_multiplier / var_arr.mean().values
+            self.lambda_val = self.parameters.known_prec_multiplier / _nonzero_variance(
+                var_arr.mean(), data_arr.mean(axis=0)
             )
 
         logging.debug(f"Empirical Prior: mu_0: {self.mu_0}")
