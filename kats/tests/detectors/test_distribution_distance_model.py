@@ -8,6 +8,7 @@
 
 from datetime import datetime
 from unittest import TestCase
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -21,6 +22,7 @@ from kats.consts import (
 )
 from kats.detectors.distribution_distance_model import DistributionDistanceModel
 from parameterized.parameterized import parameterized
+from scipy.spatial import distance
 
 
 def generate_multi_ts_data(
@@ -139,6 +141,33 @@ def generate_irregular_granularity_data(
 
 
 class TestDistributionDistanceModels(TestCase):
+    def test_paired_distances_match_full_diagonal(self) -> None:
+        # The first valid lag is 55 minutes (> 90% of one hour). From
+        # minute 60 onwards the exact one-hour endpoint is included.
+        ts = generate_multi_ts_data(length=212)
+        values = ts.value.to_numpy()
+        past = values[np.maximum(np.arange(55, len(ts)) - 60, 0)]
+        for metric in ("euclidean", "cosine", "seuclidean", "mahalanobis"):
+            with self.subTest(metric=metric):
+                expected = distance.cdist(past, values[55:], metric=metric).diagonal()
+                model = DistributionDistanceModel(3600, distance_metric=metric)
+                with patch.object(distance, "cdist", wraps=distance.cdist) as cdist:
+                    scores = model.fit_predict(ts).scores
+                np.testing.assert_allclose(
+                    scores.value, np.pad(expected, (55, 0)), rtol=1e-12
+                )
+                # No single call should allocate a matrix for the entire series.
+                for call in cdist.call_args_list:
+                    self.assertLess(len(call.kwargs["XA"]), len(expected))
+                    self.assertLess(len(call.kwargs["XB"]), len(expected))
+
+    def test_missing_window_start_is_not_skipped(self) -> None:
+        ts = generate_multi_ts_data(length=100)
+        ts.value.iloc[10, 0] = np.nan
+        model = DistributionDistanceModel(3600, distance_metric="euclidean")
+        with self.assertRaises(DataIrregularGranularityError):
+            model.fit_predict(ts)
+
     # pyre-ignore
     @parameterized.expand(
         [

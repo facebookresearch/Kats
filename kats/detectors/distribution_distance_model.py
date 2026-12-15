@@ -8,7 +8,7 @@
 
 import json
 import logging
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import numpy.typing as npt
@@ -24,6 +24,7 @@ from kats.consts import (
 from kats.detectors.detector import DetectorModel
 from kats.detectors.detector_consts import AnomalyResponse
 from scipy.spatial import distance
+
 
 # Supported metrics for calculating distance
 # details: https://github.com/scipy/scipy/blob/v1.10.1/scipy/spatial/distance.py#L1947
@@ -142,6 +143,33 @@ def _percentile_to_prob(
         return np.asarray(l_res_2), l1_perc
     else:
         return l1_perc, np.asarray(l_res_2)
+
+
+def _paired_distances(a: npt.NDArray, b: npt.NDArray, metric: str) -> npt.NDArray:
+    """Compute the diagonal of cdist(a, b) without storing all pairs."""
+    # These metrics infer parameters from *all* observations, not each block.
+    kwargs: Dict[str, npt.NDArray] = {}
+    if metric in ("seuclidean", "mahalanobis"):
+        # Match cdist's conversion and reduction order for these statistics.
+        observations = np.ascontiguousarray(np.vstack((a, b)), dtype=np.float64)
+        if metric == "seuclidean":
+            kwargs["V"] = np.var(observations, axis=0, ddof=1)
+        elif len(observations) <= a.shape[1]:
+            # Let SciPy report the insufficient sample size.
+            return distance.cdist(a, b, metric=metric).diagonal()
+        else:
+            kwargs["VI"] = np.linalg.inv(np.cov(observations.T)).T.copy()
+
+    # Small diagonal blocks keep SciPy's compiled distance kernels and bound
+    # each temporary distance matrix to 32 * 32 doubles.
+    block_size = 32
+    scores = np.empty(len(a))
+    for start in range(0, len(a), block_size):
+        block = slice(start, start + block_size)
+        scores[block] = distance.cdist(
+            XA=a[block], XB=b[block], metric=metric, **kwargs
+        ).diagonal()
+    return scores
 
 
 class DistributionDistanceModel(DetectorModel):
@@ -281,18 +309,20 @@ class DistributionDistanceModel(DetectorModel):
         if self.validate_monotonic:
             self._validate_monotonic(total_data_df)
 
-        total_data_df_group0 = total_data_df.rolling(
-            window=str(self.window_size_sec) + "s",
-            # TODO(PythonSciMigration): migrate closed="both" -> inclusive="both"
-            closed="both",
-        ).agg(
-            lambda rows: (
-                rows[0]
-                if (rows.index[-1] - rows.index[0]).total_seconds()
-                > 0.9 * self.window_size_sec  # tolerance
-                else np.nan
-            )
+        # A window has the same first row for every column. Roll over row
+        # positions once, preserving both endpoints and missing first values.
+        times = total_data_df.index
+        starts = (
+            pd.Series(np.arange(len(times)), index=times)
+            .rolling(f"{self.window_size_sec}s", closed="both")
+            .min()
+            .to_numpy(dtype=np.intp)
         )
+        total_data_df_group0 = total_data_df.iloc[starts].astype(float)
+        ages = (times - total_data_df_group0.index).floor("us").total_seconds()
+        total_data_df_group0.index = times
+        total_data_df_group0.replace([np.inf, -np.inf], np.nan, inplace=True)
+        total_data_df_group0.iloc[ages <= 0.9 * self.window_size_sec] = np.nan
 
         # exclude the beginning part of NANs
         start_time_index = total_data_df_group0.first_valid_index()
@@ -317,20 +347,13 @@ class DistributionDistanceModel(DetectorModel):
         else:
             group_a = total_data_df_group0.loc[start_time_index:].values
             group_b = total_data_df.loc[start_time_index:].values
-            # using np.diag(distance.cdist()) is faster than a loop func
-            scores = np.diag(
-                distance.cdist(
-                    XA=group_a,
-                    XB=group_b,
-                    metric=self.distance_metric,
-                )
-            )
+            scores = _paired_distances(group_a, group_b, self.distance_metric)
 
         scores_tsd = TimeSeriesData(
             pd.DataFrame(
                 {
-                    "time": list(data.time),
-                    "value": [0] * (len(data) - len(scores)) + list(scores),
+                    "time": data.time.array,
+                    "value": np.pad(np.asarray(scores), (len(data) - len(scores), 0)),
                 }
             )
         )
