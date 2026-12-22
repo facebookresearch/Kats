@@ -35,6 +35,8 @@ import pandas as pd
 from ax.adapter.base import Adapter
 from ax.adapter.discrete import DiscreteAdapter
 from ax.adapter.registry import Generators
+from ax.api.utils.generation_strategy_dispatch import choose_generation_strategy
+from ax.api.utils.structs import GenerationStrategyDispatchStruct
 from ax.core.arm import Arm
 from ax.core.data import Data
 from ax.core.experiment import Experiment
@@ -45,7 +47,7 @@ from ax.core.optimization_config import ComparisonOp, OptimizationConfig
 from ax.core.outcome_constraint import OutcomeConstraint
 from ax.core.search_space import SearchSpace
 from ax.core.trial import BaseTrial
-from ax.generation_strategy.dispatch_utils import choose_generation_strategy_legacy
+from ax.generation_strategy.dispatch_utils import calculate_num_initialization_trials
 from ax.global_stopping.strategies.improvement import ImprovementGlobalStoppingStrategy
 from ax.orchestration.orchestrator import Orchestrator, OrchestratorOptions
 from ax.runners.synthetic import SyntheticRunner
@@ -1150,21 +1152,17 @@ class BayesianOptSearch(TimeSeriesParameterTuning):
             self.evaluation_function = self._exp.metrics.popitem()[  # pyre-ignore[16]
                 1
             ].evaluation_function
-        generation_strategy = choose_generation_strategy_legacy(
-            search_space=self._exp.search_space,
-            max_parallelism_cap=min(
-                cpu_count(),
-                (
-                    options.multiprocessing
-                    if options.multiprocessing > 0
-                    else options.max_trials
-                ),
+        initialization_budget = min(
+            calculate_num_initialization_trials(
+                num_tunable_parameters=len(self._exp.search_space.tunable_parameters),
+                num_trials=None,
             ),
-            # use_batch_trials option somehow on parallel run limits initial number ob trials to 1 ¯\_(ツ)_/¯
-            # use_batch_trials=bool(self.multiprocessing),
-            experiment=self._exp,
-            optimization_config=self._exp.optimization_config,
-            max_initialization_trials=options.max_initialization_trials,
+            options.max_initialization_trials,
+        )
+        generation_strategy = choose_generation_strategy(
+            struct=GenerationStrategyDispatchStruct(
+                initialization_budget=initialization_budget,
+            ),
         )
 
         stop_strategy = ImprovementGlobalStoppingStrategy(
@@ -1177,6 +1175,12 @@ class BayesianOptSearch(TimeSeriesParameterTuning):
             generation_strategy=generation_strategy,
             options=OrchestratorOptions(
                 global_stopping_strategy=stop_strategy,
+                max_pending_trials=min(
+                    cpu_count(),
+                    options.multiprocessing
+                    if options.multiprocessing > 0
+                    else options.max_trials,
+                ),
                 run_trials_in_batches=bool(options.multiprocessing),
             ),
         )
