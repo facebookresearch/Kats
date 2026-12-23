@@ -801,7 +801,7 @@ def coverage(y_true: ArrayLike, y_lower: ArrayLike, y_upper: ArrayLike) -> float
 
     """
     y_true, y_lower, y_upper = _arrays(y_true, y_lower, y_upper)
-    diff = (y_lower - y_true <= 0) & (y_true - y_upper <= 0)
+    diff = (y_lower <= y_true) & (y_true <= y_upper)
     return np.nanmean(diff, axis=0)
 
 
@@ -823,7 +823,7 @@ def mult_coverage(
         A `numpy.ndarray` object representing coverage rates
     """
     y_true, y_lower, y_upper = _arrays(y_true, y_lower, y_upper)
-    diff = (y_lower - y_true <= 0) & (y_true - y_upper <= 0)
+    diff = (y_lower <= y_true) & (y_true <= y_upper)
     if rolling_window is not None:
         return np.convolve(diff, np.ones(rolling_window), mode="same") / rolling_window
 
@@ -845,17 +845,22 @@ def interval_score(
         A float value of mean interval score
 
     """
-    y_true, y_lower, y_upper = _arrays(y_true, y_lower, y_upper)
-    lower_diff = y_true - y_lower < 0
-    upper_diff = y_true - y_upper > 0
-    range_ = y_upper - y_lower
-    int_score = (
-        range_
-        + lower_diff * ((y_lower - y_true) * 2 / alpha)
-        + upper_diff * ((y_true - y_upper) * 2 / alpha)
-    )
+    return np.nanmean(mult_interval_score(y_true, y_lower, y_upper, alpha), axis=0)
 
-    return np.nanmean(int_score, axis=0)
+
+def _interval_difference(left: npt.NDArray, right: npt.NDArray) -> npt.NDArray:
+    # Subtract in floating point to avoid wrapping fixed-width counts. For
+    # integers outside float64's exact range, preserve small gaps first.
+    if (
+        left.dtype.kind in "iu"
+        and right.dtype.kind in "iu"
+        and any(
+            a.dtype.itemsize == 8 and (np.any(a > 2**53) or np.any(a < -(2**53)))
+            for a in (left, right)
+        )
+    ):
+        return np.subtract(left, right, dtype=object).astype(np.float64)
+    return np.subtract(left, right, dtype=np.result_type(left, right, np.float64))
 
 
 def mult_interval_score(
@@ -879,14 +884,10 @@ def mult_interval_score(
 
     """
     y_true, y_lower, y_upper = _arrays(y_true, y_lower, y_upper)
-    lower_diff = y_true - y_lower < 0
-    upper_diff = y_true - y_upper > 0
-    range_ = y_upper - y_lower
-    int_score = (
-        range_
-        + lower_diff * ((y_lower - y_true) * 2 / alpha)
-        + upper_diff * ((y_true - y_upper) * 2 / alpha)
-    )
+    width = _interval_difference(y_upper, y_lower)
+    below = np.maximum(_interval_difference(y_lower, y_true), 0)
+    above = np.maximum(_interval_difference(y_true, y_upper), 0)
+    int_score = width + (below + above) * 2 / alpha
     if rolling_window is not None:
         return (
             np.convolve(int_score, np.ones(rolling_window), mode="same")
