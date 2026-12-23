@@ -692,6 +692,38 @@ class MetricsTest(TestCase):
         result = metrics.exceed(y_true, y_pred, threshold)
         self.validate(expected, round(result, 2))
 
+    def test_integer_interval_coverage(self) -> None:
+        # Fixed-width subtraction can wrap even for observations inside a band.
+        for dtype, low, high in [(np.uint8, 10, 20), (np.int8, -100, 100)]:
+            with self.subTest(dtype=dtype):
+                actual = np.array([low - 1, low, low + 1, high, high + 1], dtype=dtype)
+                lower = np.full_like(actual, low)
+                upper = np.full_like(actual, high)
+
+                self.assertAlmostEqual(metrics.coverage(actual, lower, upper), 0.6)
+                npt.assert_array_equal(
+                    metrics.mult_coverage(actual, lower, upper), [0, 1, 1, 1, 0]
+                )
+
+    def test_integer_interval_scores(self) -> None:
+        for dtype, low, high in [
+            (np.uint8, 10, 20),
+            (np.int8, -100, 100),
+            (np.int64, 2**60, 2**60 + 1),
+        ]:
+            with self.subTest(dtype=dtype):
+                actual = np.array([low - 1, low, low + 1, high, high + 1], dtype=dtype)
+                lower = np.full_like(actual, low)
+                upper = np.full_like(actual, high)
+                # With alpha=0.2, a miss by one adds ten to the interval width.
+                expected = (high - low) + np.array([10, 0, 0, 0, 10])
+                npt.assert_array_equal(
+                    metrics.mult_interval_score(actual, lower, upper), expected
+                )
+                self.assertAlmostEqual(
+                    metrics.interval_score(actual, lower, upper), expected.mean()
+                )
+
     # pyre-fixme[56]: Pyre was not able to infer the type of the decorator...
     @parameterized.expand(
         [
