@@ -85,6 +85,14 @@ def _percentile_to_prob(
     l1_merge, l1_perc = _merge_percentile(l1)
     l2_merge, l2_perc = _merge_percentile(l2)
 
+    # Strictly disjoint ranges have no common probability mass. Represent
+    # them with two bins so interpolation cannot truncate either distribution
+    # to zero mass or put both distributions in the same bin.
+    if l1_merge[-1] < l2_merge[0]:
+        return np.array([1.0, 0.0]), np.array([0.0, 1.0])
+    if l2_merge[-1] < l1_merge[0]:
+        return np.array([0.0, 1.0]), np.array([1.0, 0.0])
+
     # make the final compare list as long as possible
     b_reverse_flag = False
     if len(l1_merge) < len(l2_merge):
