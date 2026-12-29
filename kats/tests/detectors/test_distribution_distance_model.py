@@ -7,6 +7,7 @@
 
 
 from datetime import datetime
+from typing import List
 from unittest import TestCase
 
 import numpy as np
@@ -19,7 +20,10 @@ from kats.consts import (
     ParameterError,
     TimeSeriesData,
 )
-from kats.detectors.distribution_distance_model import DistributionDistanceModel
+from kats.detectors.distribution_distance_model import (
+    DistributionDistanceModel,
+    _percentile_to_prob,
+)
 from parameterized.parameterized import parameterized
 
 
@@ -396,3 +400,45 @@ class TestDistributionDistanceModelError(TestCase):
             )
             with self.assertRaises(DataIrregularGranularityError):
                 _ = model1.fit_predict(data=ig_ts)
+
+
+class TestDistributionDistancePercentiles(TestCase):
+    @parameterized.expand(
+        [
+            ("point_masses", [1.0, 1.0, 1.0], [2.0, 2.0, 2.0]),
+            ("disjoint_ranges", [-5.0, -4.0, -3.0], [0.0, 1.0, 2.0]),
+            ("repeated_lower", [1.0, 1.0, 2.0], [3.0, 4.0, 5.0]),
+            ("repeated_upper", [1.0, 2.0, 3.0], [4.0, 4.0, 5.0]),
+        ]
+    )
+    def test_disjoint_percentile_ranges(
+        self, name: str, lower: List[float], upper: List[float]
+    ) -> None:
+        df = pd.DataFrame([lower, upper, lower], columns=["p10", "p50", "p90"])
+        df.insert(0, "time", pd.date_range("2020-01-01", periods=3, freq="min"))
+        ts = TimeSeriesData(df)
+
+        for base in (2, 4):
+            with self.subTest(base=base):
+                model = DistributionDistanceModel(window_size_sec=60, jsd_base=base)
+                max_distance = np.sqrt(np.log(2) / np.log(base))
+                expected = [0.0, max_distance, max_distance]
+
+                np.testing.assert_allclose(model.fit_predict(ts).scores.value, expected)
+                np.testing.assert_allclose(
+                    model.fit_predict(data=ts[1:], historical_data=ts[:1]).scores.value,
+                    expected[1:],
+                )
+
+    @parameterized.expand(
+        [
+            ("overlap", [2.0, 3.0, 4.0], [0.0, 1 / 3, 1 / 3]),
+            ("touching", [3.0, 4.0, 5.0], [0.0, 0.0, 1 / 3]),
+        ]
+    )
+    def test_overlapping_percentiles_preserve_interpolation(
+        self, name: str, upper: List[float], expected: List[float]
+    ) -> None:
+        prob_a, prob_b = _percentile_to_prob(np.array([1.0, 2.0, 3.0]), np.array(upper))
+        np.testing.assert_allclose(prob_a, [1 / 3] * 3)
+        np.testing.assert_allclose(prob_b, expected)
