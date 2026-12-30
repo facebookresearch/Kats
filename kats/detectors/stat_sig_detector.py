@@ -62,7 +62,8 @@ class StatSigDetectorModel(DetectorModel):
                     we infer it from the provided data.
         rem_season: default value is False, if remove seasonality for historical data and data
         seasonal_period: str, default value is 'weekly'. Other possible values: 'daily', 'biweekly', 'monthly', 'yearly'
-        use_corrected_scores: bool, default value is False, using original t-scores or correct t-scores.
+        use_corrected_scores: bool, default value is True. Set to False to use the original t-scores.
+            When loading a serialized model, its saved value takes precedence if present.
         max_split_ts_length: int, default value is 500. If the given TS (except historical part) is longer than max_split_ts_length,
                     we will transform a long univariate TS into a multi-variate TS and then use multistatsig detector, which is faster,
         anomaly_scores_only: bool = False. Only calculate anomaly scores without using advanced classes, which is much faster.
